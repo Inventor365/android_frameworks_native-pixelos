@@ -446,12 +446,39 @@ os::Service ServiceManager::tryGetService(const std::string& name, bool startIfN
     }
 }
 
+static bool isRomService(const std::string& name) {
+    return name.compare(0, 7, "lineage") == 0
+        || name.compare(0, 15, "vendor.lineage.") == 0
+        || name.compare(0, 14, "vendor.custom.") == 0
+        || name.compare(0, 7, "custom.") == 0
+        || name.compare(0, 19, "vendor.evo.duckrkp.") == 0
+        || name == "profile"
+        || name == "pocket"
+        || name == "adbroot_service"
+        || name == "lmo_freeform"
+        || name == "obscura"
+        || name == "pih_manager"
+        || name == "power_insight";
+}
+
+static bool isUntrustedCaller(const Access::CallingContext& ctx) {
+    if (ctx.uid < AID_APP_START) return false;
+    return ctx.sid.find("untrusted_app") != std::string::npos
+        || ctx.sid.find("isolated_app") != std::string::npos
+        || ctx.sid.find("ephemeral_app") != std::string::npos
+        || ctx.sid.find("gmscore_app") != std::string::npos;
+}
+
 os::ServiceWithMetadata ServiceManager::tryGetBinder(const std::string& name,
                                                      bool startIfNotFound) {
     SM_PERFETTO_TRACE_FUNC(PERFETTO_TE_PROTO_FIELDS(
             PERFETTO_TE_PROTO_FIELD_CSTR(kProtoServiceName, name.c_str())));
 
     auto ctx = mAccess->getCallingContext();
+
+    if (isRomService(name) && isUntrustedCaller(ctx)) {
+        return os::ServiceWithMetadata();
+    }
 
     sp<IBinder> out;
     Service* service = nullptr;
@@ -618,11 +645,15 @@ Status ServiceManager::listServices(int32_t dumpPriority, std::vector<std::strin
 
     CHECK(outList->empty());
 
+    auto callerCtx = mAccess->getCallingContext();
+    bool shouldFilter = isUntrustedCaller(callerCtx);
+
     outList->reserve(toReserve);
     for (auto const& [name, service] : mNameToService) {
         (void) service;
 
         if (service.dumpPriority & dumpPriority) {
+            if (shouldFilter && isRomService(name)) continue;
             outList->push_back(name);
         }
     }
@@ -711,6 +742,11 @@ Status ServiceManager::isDeclared(const std::string& name, bool* outReturn) {
 
     auto ctx = mAccess->getCallingContext();
 
+    if (isRomService(name) && isUntrustedCaller(ctx)) {
+        *outReturn = false;
+        return Status::ok();
+    }
+
     std::optional<std::string> accessorName;
     if (auto status = canFindService(ctx, name, &accessorName); !status.isOk()) {
         return status;
@@ -737,9 +773,12 @@ binder::Status ServiceManager::getDeclaredInstances(const std::string& interface
 
     outReturn->clear();
 
+    bool shouldFilter = isUntrustedCaller(ctx);
     std::optional<std::string> _accessorName;
     for (const std::string& instance : allInstances) {
-        if (auto status = canFindService(ctx, interface + "/" + instance, &_accessorName);
+        std::string fullName = interface + "/" + instance;
+        if (shouldFilter && isRomService(fullName)) continue;
+        if (auto status = canFindService(ctx, fullName, &_accessorName);
             status.isOk()) {
             outReturn->push_back(instance);
         }
