@@ -22,6 +22,8 @@
 #include <SkSurface.h>
 #include "BlurFilter.h"
 
+#include <atomic>
+
 #include "../AutoBackendTexture.h"
 #include "RuntimeEffectManager.h"
 #include "ui/Size.h"
@@ -79,6 +81,11 @@ private:
     std::shared_ptr<AutoBackendTexture::LocalRef> mProtectedTextures[kMaxSurfaces];
     ui::Size mUnprotectedDisplaySize;
     ui::Size mProtectedDisplaySize;
+    // Blur surfaces kept across frames when preallocated AHB textures are not in use.
+    mutable sk_sp<SkSurface> mCachedSurfaces[kMaxSurfaces];
+    mutable sk_sp<SkSurface> mCachedProtectedSurfaces[kMaxSurfaces];
+    mutable std::atomic<bool> mSurfaceF16Unsupported{false};
+
 
     void blurInto(const sk_sp<SkSurface>& drawSurface, const int destWidth,
                   const sk_sp<SkImage>& readImage, const SkIRect& srcRect,
