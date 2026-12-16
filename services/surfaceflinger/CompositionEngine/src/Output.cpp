@@ -15,6 +15,7 @@
  */
 
 #include <SurfaceFlingerProperties.sysprop.h>
+#include <string_view>
 #include <android-base/stringprintf.h>
 #include <common/FlagManager.h>
 #include <common/trace.h>
@@ -101,6 +102,31 @@ struct ScaleVector {
 ScaleVector getScale(const Rect& from, const Rect& to) {
     return {.x = static_cast<float>(to.width()) / from.width(),
             .y = static_cast<float>(to.height()) / from.height()};
+}
+
+// Blur that should not raise EXPENSIVE_RENDERING: the launcher's and
+// SystemUI's own windows (shade, status bar, bouncer, volume panel). Their blur
+// is short and light enough for the GPU's own governor; holding the power HAL's
+// CPU/GPU/DDR floors for it cost ~800 mA while it lasted on peridot.
+bool isSystemBlurLayer(const compositionengine::OutputLayer* layer) {
+    if (layer == nullptr) {
+        return false;
+    }
+    const char* debugName = layer->getLayerFE().getDebugName();
+    if (debugName == nullptr) {
+        return false;
+    }
+    const std::string_view name(debugName);
+    for (const char* owner :
+         {"com.android.launcher3", "Overview Blur", "Taskbar Overlay",
+          "App launch background scrim", "Back to launcher background scrim",
+          "Home to launcher blur layer", "com.android.systemui", "NotificationShade",
+          "StatusBar", "Bouncer", "VolumeDialog"}) {
+        if (name.find(owner) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -1461,7 +1487,8 @@ std::optional<base::unique_fd> Output::composeSurfaces(
     // or complex GPU shaders and it's expensive. We boost the GPU frequency so that
     // GPU composition can finish in time. We must reset GPU frequency afterwards,
     // because high frequency consumes extra battery.
-    const bool expensiveBlurs = mLayerRequestingBackgroundBlur != nullptr;
+    const bool expensiveBlurs = mLayerRequestingBackgroundBlur != nullptr &&
+            !isSystemBlurLayer(mLayerRequestingBackgroundBlur);
     const bool expensiveRenderingExpected = expensiveBlurs ||
             std::any_of(clientCompositionLayers.begin(), clientCompositionLayers.end(),
                         [outputDataspace =
